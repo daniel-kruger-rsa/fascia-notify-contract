@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.2.1
+  version: 0.3.0
   description: |
-    **Built so far, live at Identity since 7 December 2026:** the withdrawals feed
+    **Built so far, live at Identity:** the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
-    `topics: true`) and the refresh batch (`POST /v1/identity/refresh`). Nothing else here is built
-    yet. Reviewed in two drafts, on 7 December
-    2026, by the first host to build on it. The questions the drafts left open are settled at the
+    `topics: true`), the refresh batch (`POST /v1/identity/refresh`) and send grants
+    (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`), all since
+    7 December 2026. Nothing at Relay is built yet. Reviewed in two drafts, on 7 December 2026, by
+    the first host to build on it. The questions the drafts left open are settled at the
     end of this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
     affects.
@@ -85,6 +86,9 @@ info:
     - **The overlap window** runs 7 days after an epoch starts. In it, the router accepts declarations,
       grants and sends on the outgoing epoch's topics as well as the incoming one's. Each topic carries
       its own `valid_until`. A send on an outgoing topic is answered with `topic_epoch: outgoing`.
+    - **In the overlap window, Identity issues two grants**: one for the community's current topic
+      and one, as `outgoing`, for its topic in the epoch before. A send carries both, and the router
+      delivers once to each host declared on either.
     - So a host that misses its batch keeps delivering for 7 days and is told so on every send; one
       that never runs it goes quiet 7 days into the new epoch, never at the moment of rollover.
 
@@ -119,6 +123,10 @@ info:
        under it, and a phone refuses to fetch from a `fetch.url` outside `fetch.aud`.
     6. **Identity keeps its access log for 30 days**, the same as Relay's edge log.
     7. **The Identity operations stay in this document until agreed,** then move to `identity.v1`.
+    8. **Two grants in the overlap** (decided 7 December 2026, while building send grants). A grant
+       is for one epoch's topic. In the 7 days after an epoch starts, a host that missed its batch
+       holds only the outgoing topic, so a grant for the current one alone would not reach it.
+       Identity issues both, and a send carries both.
 
     ## Promises superseded
 
@@ -225,10 +233,17 @@ components:
     Grant:
       type: string
       description: |
-        A compact JWS signed by Identity (ES256, keys at /v1/identity/keys) with claims
-        `{ topic, epoch, host, aud, class, iat, exp }`. It names no community and no member.
-        `aud` is the audience Identity has registered for the requesting host key, so the router
-        can check `fetch` without keeping a list of audiences itself.
+        A compact JWS signed by Identity with claims `{ topic, epoch, host, aud, class, iat, exp }`.
+        It names no community and no member.
+
+        - **Header:** `{ alg: "ES256", typ: "fascia-grant+jwt", kid }`. Check it against the key
+          with that `kid` at `GET /v1/identity/keys`. Refuse any other `alg` or `typ`.
+        - **`topic` and `epoch`:** the community's topic for the epoch current when the grant was
+          issued, or, for the `outgoing` grant in the overlap window, the epoch before it.
+        - **`host`:** the id of the host key that asked for it.
+        - **`aud`:** the audience Identity has registered for that host key, so the router can
+          check `fetch` without keeping a list of audiences itself.
+        - **`exp`:** `iat` plus 600 seconds.
 
     ListChange:
       type: object
@@ -553,11 +568,20 @@ paths:
       operationId: issueSendGrant
       summary: A send grant for one community's topic, on a steward's presentation
       description: |
-        The sending host forwards a presentation from a steward of `community_id`, or of a
-        community it sits `within`, with the audience `https://identity.fascia.network`. Identity
-        checks it, including the revocation lists, and signs a grant with the claims in `Grant`:
-        `{ topic, epoch, host, aud, class, iat, exp }`. The router checks the grant's signature
-        and never learns the community. Identity learns that the community sent at that time.
+        The sending host forwards a presentation from a steward's phone in the
+        `Fascia-Presentation` header. The phone makes it for this request: audience
+        `https://identity.fascia.network`, method `POST`, path `/v1/identity/grants`, and
+        `body_sha256` over the exact bytes of the body. So the host cannot change the community or
+        the class the steward asked for.
+
+        **A steward** is a card holding a membership with role `steward`, of `community_id` or of
+        a community it sits `within`. Only the Community Agent names a steward, so no other card
+        qualifies, and a steward of a community above may send to one below, never upwards.
+
+        Identity checks the presentation as `POST /v1/identity/verify` does, including the
+        revocation lists, then signs a grant with the claims in `Grant`. The router checks the
+        grant's signature and never learns the community. Identity learns that the community sent
+        at that time, and keeps no record of it beyond its access log.
       security: [{ hostKey: [], devicePresentation: [] }]
       requestBody:
         required: true
@@ -583,12 +607,77 @@ paths:
                   grant: { $ref: '#/components/schemas/Grant' }
                   topic: { type: string }
                   epoch: { type: integer }
-                  expires_at: { type: string, format: date-time }
-        '403':
-          description: '`not_a_steward`, or a presentation failure as identity.v1.'
+                  expires_at:
+                    type: string
+                    format: date-time
+                    description: When both grants expire.
+                  outgoing:
+                    type: object
+                    description: |
+                      Present only in the overlap window, the 7 days after an epoch starts: a grant
+                      for the same community's topic in the epoch before. Pass it to the router as
+                      `outgoing_grant` with the send.
+                    required: [grant, topic, epoch]
+                    properties:
+                      grant: { $ref: '#/components/schemas/Grant' }
+                      topic: { type: string }
+                      epoch: { type: integer }
+        '400':
+          description: |
+            `body_malformed`: `community_id` is not a community id, or `class` is not `access` or
+            `news`. Or the presentation cannot be read: `presentation_malformed` or
+            `presentation_too_large`.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: |
+            `host_key_invalid`, or the presentation fails, with the code `POST /v1/identity/verify`
+            would give: `presentation_missing`, `audience_mismatch`, `presentation_stale` (with
+            `server_time`), `presentation_replayed`, `request_mismatch`, `signature_invalid`,
+            `claim_invalid` (with `rule`) or `claim_revoked`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: |
+            `not_a_steward`; `audience_not_registered`, when the host key has no registered
+            audience; or `community_suspended`, when a steward of a community above asks for one
+            that is suspended. A steward of a suspended community cannot ask at all: its card
+            fails with `claim_invalid`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: '`community_unknown`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/identity/keys:
+    servers:
+      - url: https://identity.fascia.network
+    get:
+      tags: [Identity]
+      operationId: getIdentityKeys
+      summary: The keys Identity signs send grants with
+      security: []
+      description: |
+        A JWKS of P-256 keys, each with `kid`, `alg: ES256` and `use: sig`. Served
+        `public, max-age=300`. A key Identity has retired stays listed for a day, so a grant signed
+        just before a rotation still checks. Fetch again when a grant names a `kid` you do not hold.
+      responses:
+        '200':
+          description: JWKS.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items: { type: object }
 
   /notify/v1/hosts/self:
     put:
@@ -709,6 +798,11 @@ paths:
       description: |
         The router checks the grant, then delivers a signed `Notice` to each declared host's
         `delivery_url`, whatever that host's delivery state, retrying with backoff for 24 hours.
+
+        **In the overlap window, send both grants** Identity gave you: `grant` and
+        `outgoing_grant`. The router delivers one notice to each host declared on either topic. A
+        host declared on both gets one notice, on the current topic. Each notice carries the topic
+        that host declared.
         Your own host is skipped: deliver to your
         own phones yourself (tier 1).
       security: [{ hostKey: [] }]
@@ -726,6 +820,12 @@ paths:
               required: [grant, fetch]
               properties:
                 grant: { $ref: '#/components/schemas/Grant' }
+                outgoing_grant:
+                  allOf: [{ $ref: '#/components/schemas/Grant' }]
+                  description: |
+                    The `outgoing` grant from the same answer, in the overlap window only. Its
+                    `epoch` must be one less than `grant`'s, and its `host`, `aud` and `class` the
+                    same, or the send is refused with `grant_invalid`.
                 fetch:
                   type: object
                   required: [url, aud]
