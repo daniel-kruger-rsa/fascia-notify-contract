@@ -1,10 +1,12 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.2.0
+  version: 0.2.1
   description: |
-    **Built so far: the withdrawals feed** (`GET /v1/identity/revocations/changes`), live at Identity
-    since 7 December 2026. Nothing else here is built yet. Reviewed in two drafts, on 7 December
+    **Built so far, live at Identity since 7 December 2026:** the withdrawals feed
+    (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
+    `topics: true`) and the refresh batch (`POST /v1/identity/refresh`). Nothing else here is built
+    yet. Reviewed in two drafts, on 7 December
     2026, by the first host to build on it. The questions the drafts left open are settled at the
     end of this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
@@ -228,6 +230,47 @@ components:
         `aud` is the audience Identity has registered for the requesting host key, so the router
         can check `fetch` without keeping a list of audiences itself.
 
+    ListChange:
+      type: object
+      description: A community's revocation list changed. Fetch it again.
+      required: [community_id, kind, list_version, changed_at]
+      properties:
+        community_id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [list]
+          description: |
+            A new kind comes only with a new minor version of this contract. A client on an older
+            version treats a kind it does not know as `list`, and fetches the list again.
+        list_version:
+          type: integer
+          description: |
+            The `seq` of the community's stored revocation list after this change. It describes
+            the list, not the change: never skip a change because it has not moved.
+        changed_at: { type: string, format: date-time }
+
+    StatusChange:
+      type: object
+      description: |
+        A community was suspended or reinstated. While it is `suspended`, wake no phone on its
+        topics; when it is `active` again, resume. Keep the rows.
+      required: [community_id, kind, status, list_version, changed_at]
+      properties:
+        community_id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [status]
+        status:
+          type: string
+          enum: [active, suspended]
+          description: The community's new status.
+        list_version:
+          type: integer
+          description: |
+            The `seq` of the community's stored list at that moment, or 0 if it has none. It does
+            not advance on a status change.
+        changed_at: { type: string, format: date-time }
+
     RefreshValid:
       type: object
       description: A refresh result for a card that still stands.
@@ -432,7 +475,20 @@ paths:
           status it already has is not a change.
 
         It names communities, not cards or hosts, so Identity keeps no record of which host holds
-        which card. Revocation lists are already public; this only says which to fetch.
+        which card.
+
+        **The feed is public, and so is everything in it, by design.** Revocation lists are public,
+        and so is a community's status: `GET /v1/identity/communities/{id}/keys` (identity.v1)
+        returns it without a key, because services that check cards offline need it. The feed
+        reveals no fact about a named community that those do not. What it adds is the timeline: anyone
+        can read, with no key, when each community on the network was suspended and reinstated. A
+        steward should be told that a suspension of their community is public.
+
+        **Act on `kind`, never on `list_version`.** `list_version` describes the community's stored
+        list, not the change. It does not advance on a `status` change, and two changes in a row may
+        carry the same value; a community with no list reports `0` for a suspension and `0` again
+        for its reinstatement. Never skip a change because `list_version` has not moved: the change
+        you skip may be a suspension.
         Poll at most once a minute; the feed keeps 30 days of changes. Pages hold at most `limit`
         changes, oldest first; while `has_more` is true, call again at once with the new cursor.
 
@@ -465,24 +521,14 @@ paths:
                   changes:
                     type: array
                     items:
-                      type: object
-                      required: [community_id, kind, list_version, changed_at]
-                      properties:
-                        community_id: { type: string, format: uuid }
-                        kind:
-                          type: string
-                          enum: [list, status]
-                          description: What changed. Treat a kind you do not know as `list`.
-                        status:
-                          type: string
-                          enum: [active, suspended]
-                          description: Present when `kind` is `status`. The community's new status.
-                        list_version:
-                          type: integer
-                          description: |
-                            The `seq` of the community's stored revocation list after this change.
-                            For a `status` change, the list stored at that moment, or 0 if none.
-                        changed_at: { type: string, format: date-time }
+                      oneOf:
+                        - $ref: '#/components/schemas/ListChange'
+                        - $ref: '#/components/schemas/StatusChange'
+                      discriminator:
+                        propertyName: kind
+                        mapping:
+                          list: '#/components/schemas/ListChange'
+                          status: '#/components/schemas/StatusChange'
                   cursor: { type: string }
         '400':
           description: |
