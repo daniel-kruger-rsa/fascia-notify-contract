@@ -1,12 +1,14 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.1.1
+  version: 0.2.0
   description: |
-    **Nothing here is built yet.** Reviewed in two drafts, on 7 December 2026, by the first host to
-    build on it. The questions the drafts left open are settled at the end of this description,
-    followed by the earlier promises this version supersedes. `CHANGELOG.md`, published beside this
-    file, names for each version the promise each change affects.
+    **Built so far: the withdrawals feed** (`GET /v1/identity/revocations/changes`), live at Identity
+    since 7 December 2026. Nothing else here is built yet. Reviewed in two drafts, on 7 December
+    2026, by the first host to build on it. The questions the drafts left open are settled at the
+    end of this description, followed by the earlier promises this version supersedes.
+    `CHANGELOG.md`, published beside this file, names for each version the promise each change
+    affects.
 
     The notification rail lets a host reach the members of a community, including members whose
     cards another host's app holds, without any Fascia service holding a roster or a host's push
@@ -58,8 +60,9 @@ info:
     - **Identity** holds no roster. It keeps communities, their stewards' keys and the signed
       revocation lists, and sees a card only when one is presented. Under the refresh batch it
       learns, per host key, the set of still-valid card handles at each epoch, and therefore community
-      sizes and their movement, and the epoch at which a card stopped refreshing. Under send grants it learns when a community sends across hosts. It
-      keeps no record of a batch or a grant beyond its access log, which it keeps for 30 days.
+      sizes and their movement, and the epoch at which a card stopped refreshing. Under send grants
+      it learns when a community sends across hosts. It keeps no record of a batch or a grant
+      beyond its access log, which it keeps for 30 days.
     - **The router** holds no roster and cannot name a community. It keeps which hosts have at least
       one subscriber on each topic, and the time and volume of sends, for receipts and abuse limits.
       It holds no devices and no content.
@@ -89,7 +92,8 @@ info:
       lists on every call.
     - **Within 5 minutes** for a host verifying locally with the library cache (refresh every 300 s,
       fail closed after 24 h without one).
-    - **From the next send** for a host's own topic table, once the withdrawals feed tells it.
+    - **From the next send** for a host's own topic table, once the withdrawals feed tells it. That
+      covers a withdrawn card and a suspended community alike.
     - Hosts classify their own sends. **access**: anything that grants or removes access, which must
       check the card at send time. **news**: anything else, which may rely on the cache.
     - Across hosts, the sender is checked by Identity when the grant is issued, so always "at once",
@@ -413,12 +417,19 @@ paths:
     get:
       tags: [Identity]
       operationId: listRevocationChanges
-      summary: The withdrawals feed - which communities' revocation lists changed
+      summary: The withdrawals feed - which communities' revocation lists or status changed
       security: []
       description: |
-        The outbox. A feed of communities whose signed revocation list changed, after a cursor.
-        Fetch each changed list (`GET /v1/identity/communities/{id}/revocations`, identity.v1) and
-        drop every token row whose card it now names.
+        The outbox. A feed of changes after a cursor, each naming one community. Two kinds:
+
+        - **`list`**: the community's signed revocation list changed. Fetch it
+          (`GET /v1/identity/communities/{id}/revocations`, identity.v1) and drop every token row
+          whose card it now names.
+        - **`status`**: the community was suspended or reinstated; `status` is the new one. While a
+          community is `suspended`, wake no phone on its topics; when it is `active` again, resume.
+          Keep the rows: its members' cards still stand, and a refresh during the suspension ends
+          only cards whose own community it is (`community_suspended`). Setting a community to the
+          status it already has is not a change.
 
         It names communities, not cards or hosts, so Identity keeps no record of which host holds
         which card. Revocation lists are already public; this only says which to fetch.
@@ -455,12 +466,31 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [community_id, list_version, changed_at]
+                      required: [community_id, kind, list_version, changed_at]
                       properties:
                         community_id: { type: string, format: uuid }
-                        list_version: { type: integer }
+                        kind:
+                          type: string
+                          enum: [list, status]
+                          description: What changed. Treat a kind you do not know as `list`.
+                        status:
+                          type: string
+                          enum: [active, suspended]
+                          description: Present when `kind` is `status`. The community's new status.
+                        list_version:
+                          type: integer
+                          description: |
+                            The `seq` of the community's stored revocation list after this change.
+                            For a `status` change, the list stored at that moment, or 0 if none.
                         changed_at: { type: string, format: date-time }
                   cursor: { type: string }
+        '400':
+          description: |
+            `cursor_invalid`: `since` is not a cursor this feed issued. `query_malformed`: `limit` is
+            not an integer from 1 to 1000.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '410':
           description: |
             `cursor_expired`: the cursor is older than 30 days. Run a refresh over every handle you
@@ -480,8 +510,8 @@ paths:
         The sending host forwards a presentation from a steward of `community_id`, or of a
         community it sits `within`, with the audience `https://identity.fascia.network`. Identity
         checks it, including the revocation lists, and signs a grant with the claims in `Grant`:
-        `{ topic, epoch, host, aud, class, iat, exp }`. The router checks the grant's signature and never learns the
-        community. Identity learns that the community sent at that time.
+        `{ topic, epoch, host, aud, class, iat, exp }`. The router checks the grant's signature
+        and never learns the community. Identity learns that the community sent at that time.
       security: [{ hostKey: [], devicePresentation: [] }]
       requestBody:
         required: true
