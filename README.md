@@ -9,13 +9,13 @@ and diff against it when it changes.
 **Nothing in it is built yet.** It is published ahead of the service so that hosts can build
 against a pinned version.
 
-- **[notify.v1.yaml](notify.v1.yaml)**: the contract. Current version: **0.3.0**.
+- **[notify.v1.yaml](notify.v1.yaml)**: the contract. Current version: **0.3.1**.
 - **[CHANGELOG.md](CHANGELOG.md)**: every published version, newest first. Each entry says whether
   your client cares, and names the promise each change affects, where there is one.
 - **[Browse the contract](https://daniel-kruger-rsa.github.io/fascia-notify-contract/)**: the same
   file rendered as a page (Redoc). It always shows the version on `main`.
-- **Every published version is tagged** (`v0.3.0`), so a vendored copy can pin one:
-  `https://raw.githubusercontent.com/daniel-kruger-rsa/fascia-notify-contract/v0.3.0/notify.v1.yaml`
+- **Every published version is tagged** (`v0.3.1`), so a vendored copy can pin one:
+  `https://raw.githubusercontent.com/daniel-kruger-rsa/fascia-notify-contract/v0.3.1/notify.v1.yaml`
 
 **Host**, used throughout: a platform that builds the passport into its own app, and runs a backend
 that holds a host key.

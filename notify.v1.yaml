@@ -1,13 +1,13 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.3.0
+  version: 0.3.1
   description: |
     **Built so far, live at Identity:** the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
     `topics: true`), the refresh batch (`POST /v1/identity/refresh`) and send grants
-    (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`), all since
-    7 December 2026. Nothing at Relay is built yet. Reviewed in two drafts, on 7 December 2026, by
+    (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`), and epoch timing
+    (`GET /v1/notify/epochs`), all since 7 December 2026. Nothing at Relay is built yet. Reviewed in two drafts, on 7 December 2026, by
     the first host to build on it. The questions the drafts left open are settled at the
     end of this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
@@ -253,10 +253,13 @@ components:
         community_id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [list]
+          not: { enum: [status] }
           description: |
-            A new kind comes only with a new minor version of this contract. A client on an older
-            version treats a kind it does not know as `list`, and fetches the list again.
+            `list` today. Any kind but `status` is a `ListChange`, so a kind added later still
+            validates here: a client on an older version treats it as `list`, and fetches the list
+            again. A new kind comes only with a new minor version of this contract, but the feed is
+            not versioned, so every client meets it on the day it ships. This is why the schema
+            accepts it.
         list_version:
           type: integer
           description: |
@@ -340,10 +343,18 @@ components:
 
 paths:
   /v1/notify/epochs:
+    servers:
+      - url: https://identity.fascia.network
+      - url: https://relay.fascia.network
+        description: When Relay is built. The same answer from either.
     get:
       tags: [Epochs]
       operationId: getEpochs
       summary: The current epoch and its windows
+      description: |
+        Arithmetic over a fixed origin and three constants, so Identity serves it, and Relay will
+        too. Served `public, max-age=300`. A host can compute the same windows itself from
+        2027-01-01T00:00:00Z and the three constants below, which are fixed for `notify.v1`.
       security: []
       responses:
         '200':
@@ -365,9 +376,18 @@ paths:
                     type: string
                     format: date-time
                     description: When the previous epoch's topics stop being accepted.
-                  epoch_days: { type: integer, example: 30 }
-                  overlap_days: { type: integer, example: 7 }
-                  batch_days: { type: integer, example: 7 }
+                  epoch_days:
+                    type: integer
+                    enum: [30]
+                    description: Always 30. A change to any of these three is a new major version.
+                  overlap_days:
+                    type: integer
+                    enum: [7]
+                    description: Always 7.
+                  batch_days:
+                    type: integer
+                    enum: [7]
+                    description: Always 7.
 
   /v1/identity/verify:
     servers:
@@ -416,7 +436,8 @@ paths:
       operationId: refreshTopics
       summary: Renew topics for still-valid cards, in one batch, without the phones
       description: |
-        Send every handle you hold, at least once in each batch window. For each one Identity checks
+        Send every handle you hold, at least once in each batch window. The window opens at
+        `batch_opens_at` from `GET /v1/notify/epochs`, 7 days before the next epoch starts. For each one Identity checks
         the card against the revocation lists and its expiry, and returns the topics for the current
         epoch, and in the batch window for the coming one too. Ended handles are dropped from your
         table; nothing else needs to happen.
@@ -535,15 +556,15 @@ paths:
                     description: True when more changes follow this page.
                   changes:
                     type: array
+                    description: |
+                      Dispatch on `kind`: `status` is a `StatusChange`, and any other value is a
+                      `ListChange`. There is deliberately no `discriminator`: a mapping cannot name
+                      a kind that does not exist yet, and a tool that dispatches on one would refuse
+                      that kind instead of falling back. The two schemas cannot both match.
                     items:
                       oneOf:
                         - $ref: '#/components/schemas/ListChange'
                         - $ref: '#/components/schemas/StatusChange'
-                      discriminator:
-                        propertyName: kind
-                        mapping:
-                          list: '#/components/schemas/ListChange'
-                          status: '#/components/schemas/StatusChange'
                   cursor: { type: string }
         '400':
           description: |
