@@ -1,0 +1,10 @@
+# Fascia Notify contract: changelog
+
+Every published version of [notify.v1.yaml](notify.v1.yaml), newest first. A host vendors a copy pinned to a tag, and reads this to decide whether a diff needs its attention.
+
+Each entry also names the **promise** a change affects, where there is one. A promise is something the contract was earlier said to do, in this file or in the design notes before it. Naming it means a reader holding an old note can tell a replaced promise from a missing one.
+
+| Version | Date | Change | Promise affected | Does your client care? |
+| --- | --- | --- | --- | --- |
+| `0.1.1` | 2026-12-07 | Editorial only; no interface change.<br>A new section, "Promises superseded", records two promises that 0.1.0 replaced without saying so.<br>The envelope store describes the room for blinded posting tokens as a third way to post.<br>Identity's disclosure adds that it learns the epoch at which a card stopped refreshing.<br>The host-key quota is no longer called "proposed". | **"A new topic on card renewal"**: superseded by the refresh handle. A topic is per community and epoch, and a renewed card gets a new handle, not a new topic.<br>**"Five stays the floor for any count Fascia reports"**: superseded, because the rail reports no counts.<br>**"The contract will leave room for" blinded posting tokens**: kept, and now stated.<br>**What Identity learns**: stated in full. | No. Wording only. |
+| `0.1.0` | 2026-12-07 | First version. Covers the router at Relay (declarations, sends, receipts, dead letters and signing keys), the posting limits on Relay's envelope store, and the Identity operations the rail needs: topics on verify, the refresh batch, the withdrawals feed and send grants. The Identity operations move to `identity.v1` when built. Reviewed in two drafts by the first host to build on it. | **Routing to a host whatever its delivery state**: replaces draft 2's rule of routing only to `verified` hosts, so the dead-letter feed holds every notice not delivered. | n/a |

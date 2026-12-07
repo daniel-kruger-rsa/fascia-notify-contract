@@ -1,0 +1,854 @@
+openapi: 3.0.3
+info:
+  title: Fascia Notify
+  version: 0.1.1
+  description: |
+    **Nothing here is built yet.** Reviewed in two drafts, on 7 December 2026, by the first host to
+    build on it. The questions the drafts left open are settled at the end of this description,
+    followed by the earlier promises this version supersedes. `CHANGELOG.md`, published beside this
+    file, names for each version the promise each change affects.
+
+    The notification rail lets a host reach the members of a community, including members whose
+    cards another host's app holds, without any Fascia service holding a roster or a host's push
+    tokens.
+
+    **Host**, used throughout, means a platform that builds the passport into its own app and runs a
+    backend that holds a host key. The Fascia app is one more host; Relay is its backend.
+
+    ## How a send works
+
+    1. **Subscribe.** A member's phone presents its card and push token to its own host. The host asks
+       Identity to verify the card with `topics: true`. Identity answers with an opaque topic for each
+       audience the card counts in (its own community and every community it sits `within`), and a
+       refresh handle. The host stores the token, the topics and the handle together.
+    2. **Declare.** The host tells the router which topics it has at least one subscriber on. Presence
+       only: never a count, never a device.
+    3. **Grant.** To reach a community across hosts, the sending host asks Identity for a send grant,
+       with a presentation from a steward of that community. Identity signs a short-lived grant (`Grant`)
+       naming the topic, the epoch, the host, the host's audience and the class, and no community or
+       member.
+    4. **Route.** The sending host gives the grant to the router. The router checks Identity's
+       signature, then sends a signed notice to every host that has declared the topic. The notice
+       carries no content: only the topic, a send id and where to fetch.
+    5. **Wake.** Each receiving host wakes its own phones on that topic, in its own name, through its
+       own push service.
+    6. **Fetch.** The phone fetches the content from the sender's `fetch.url`, presenting its card to
+       the sender's audience. Content never passes through the router.
+
+    Sends inside one host (tier 1) never touch the router: the host sends from its own table and asks
+    Identity only whether a card still stands.
+
+    ## Invariants
+
+    These are design rules, not preferences. A change that breaks one is a breaking change to this
+    contract, whatever its version number says.
+
+    - **No envelope post is ever authenticated by the identity of the member who sends it.** Relay
+      envelopes carry no sender field, and posting takes a host key or nothing. Relay's tests fail if
+      a post ever requires a member signature or stores a sender.
+    - **The router holds no roster and cannot name a community.** It never sees a community id, a
+      card, a device or a push token.
+    - **Fascia holds no host's push tokens except the Fascia app's own**, at Relay.
+    - **Notices carry no content.** Content is fetched from the sender with the member's card.
+    - **The refresh batch does not ship before the withdrawals feed** (`/v1/identity/revocations/changes`).
+      Topics never roll with only the 30-day epoch removing anyone.
+
+    ## What each service learns and keeps
+
+    - **Identity** holds no roster. It keeps communities, their stewards' keys and the signed
+      revocation lists, and sees a card only when one is presented. Under the refresh batch it
+      learns, per host key, the set of still-valid card handles at each epoch, and therefore community
+      sizes and their movement, and the epoch at which a card stopped refreshing. Under send grants it learns when a community sends across hosts. It
+      keeps no record of a batch or a grant beyond its access log, which it keeps for 30 days.
+    - **The router** holds no roster and cannot name a community. It keeps which hosts have at least
+      one subscriber on each topic, and the time and volume of sends, for receipts and abuse limits.
+      It holds no devices and no content.
+    - **Relay**, as the Fascia app's backend, holds a device key with one push token for each Fascia-app
+      phone, dropped after 60 days unused; and sealed envelopes, each addressed to a recipient key,
+      deleted when collected and after 14 days at most. Its edge log keeps the network address and time
+      of each request for 30 days.
+
+    ## Topics and epochs
+
+    - A topic is `base64url(HMAC-SHA-256(K, "fascia-topic-v1" || community_id || epoch))`, cut to 16
+      bytes. Only Identity holds `K`. A topic cannot be turned back into a community, and topics of
+      different epochs cannot be linked without `K`.
+    - An epoch is 30 days, numbered from 2027-01-01T00:00:00Z (epoch 0). `GET /v1/notify/epochs`
+      returns the current epoch, when it ends, and the batch and overlap windows.
+    - **The batch window** opens 7 days before an epoch starts. In it, a refresh returns topics for the
+      coming epoch as well as the current one.
+    - **The overlap window** runs 7 days after an epoch starts. In it, the router accepts declarations,
+      grants and sends on the outgoing epoch's topics as well as the incoming one's. Each topic carries
+      its own `valid_until`. A send on an outgoing topic is answered with `topic_epoch: outgoing`.
+    - So a host that misses its batch keeps delivering for 7 days and is told so on every send; one
+      that never runs it goes quiet 7 days into the new epoch, never at the moment of rollover.
+
+    ## Revocation
+
+    - **At once** for anything checked at Identity: verify, refresh and send grants read the revocation
+      lists on every call.
+    - **Within 5 minutes** for a host verifying locally with the library cache (refresh every 300 s,
+      fail closed after 24 h without one).
+    - **From the next send** for a host's own topic table, once the withdrawals feed tells it.
+    - Hosts classify their own sends. **access**: anything that grants or removes access, which must
+      check the card at send time. **news**: anything else, which may rely on the cache.
+    - Across hosts, the sender is checked by Identity when the grant is issued, so always "at once",
+      and each recipient is checked by the sender when the phone fetches the content, presenting its
+      card. **A receiving host has no duty that depends on `class`.** It wakes its phones the same way
+      for both; the field is there so it can show or sort them. A member whose card was withdrawn but
+      is still in a receiving host's table gets at most a wake with nothing it can fetch.
+
+    ## Settled in review (7 December 2026)
+
+    1. **Who may send across hosts:** a steward of the community, or of a community it sits `within`.
+       No other credential qualifies. A machine sender would need a credential of its own, agreed
+       separately.
+    2. **Declared topics are not signed.** Topics are unguessable, so a false declaration only wastes
+       the router's effort. Revisit if abuse figures show it.
+    3. **The posting limits stand at launch** (`/relay/envelopes`), and are set again from a month
+       of Relay's refusal counts after it ships.
+    4. **A send grant lives 10 minutes.**
+    5. **`fetch.url` must sit under the sender's registered audience.** The grant carries that
+       audience as `aud`. The router refuses a send unless `fetch.aud` equals it and `fetch.url` sits
+       under it, and a phone refuses to fetch from a `fetch.url` outside `fetch.aud`.
+    6. **Identity keeps its access log for 30 days**, the same as Relay's edge log.
+    7. **The Identity operations stay in this document until agreed,** then move to `identity.v1`.
+
+    ## Promises superseded
+
+    Two promises made in the design notes before this contract are replaced by stronger rules. They
+    are listed so that a reader holding those notes finds a replacement, not a missing feature.
+
+    1. **"A new topic on card renewal."** Superseded by the refresh handle, which moved the epoch
+       rollover to the server so the phone takes no part. A topic is derived from community and
+       epoch only, and is shared by every member of a community for the epoch; a topic per card
+       would let the router count members. A renewed card gets a new refresh handle, not a new
+       topic.
+    2. **"Five stays the floor for any count Fascia reports."** Superseded by reporting no counts.
+       The rail reports no count of members, devices or hosts: declarations are presence only, and
+       receipts carry no counts. Relay's refusal counts are by sending address, not by community.
+  license:
+    name: MIT
+    url: https://opensource.org/license/mit
+servers:
+  - url: https://relay.fascia.network
+    description: Relay (the router and the envelope store)
+tags:
+  - name: Epochs
+    description: Epoch timing, public.
+  - name: Identity
+    description: Operations served by Fascia Identity. They move to identity.v1 once agreed.
+  - name: Router
+    description: Declarations, sends, receipts and dead letters, at Relay.
+  - name: Envelopes
+    description: The sealed-envelope store at Relay, with its posting limits.
+
+components:
+  securitySchemes:
+    hostKey:
+      type: http
+      scheme: bearer
+      description: |
+        A host's server-to-server key. Never in an app bundle. Identity and Relay each issue their
+        own; a host holds one of each.
+    devicePresentation:
+      type: apiKey
+      in: header
+      name: Fascia-Presentation
+      description: A presentation signed by the device key, as defined in identity.v1.
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            retry_after_seconds:
+              type: integer
+              description: On `rate_limited`, the same figure as the `Retry-After` header.
+
+    Topic:
+      type: object
+      required: [topic, epoch, valid_until]
+      properties:
+        topic:
+          type: string
+          description: 16 bytes, base64url without padding. Opaque.
+          example: q3J9cXl0Zy1hbGJlcnQ
+        epoch: { type: integer, example: 0 }
+        valid_until:
+          type: string
+          format: date-time
+          description: The end of this topic's overlap window. After it the router refuses it.
+
+    HostTopic:
+      description: A topic as Identity gives it to a host. The router never sees `community_id`.
+      allOf:
+        - $ref: '#/components/schemas/Topic'
+        - type: object
+          required: [community_id, level]
+          properties:
+            community_id: { type: string, format: uuid }
+            level:
+              type: string
+              enum: [own, within]
+              description: The card's own community, or one it sits within.
+
+    Subscription:
+      type: object
+      required: [topics, handle, handle_expires]
+      properties:
+        topics:
+          type: array
+          items: { $ref: '#/components/schemas/HostTopic' }
+        handle:
+          type: string
+          description: |
+            Opaque, bound to this card and to the calling host key, authenticated by Identity.
+            Self-contained: Identity stores nothing to honour it. Useless to any other host.
+        handle_expires:
+          type: string
+          format: date-time
+          description: The card's own expiry. A handle never outlives its card.
+
+    Grant:
+      type: string
+      description: |
+        A compact JWS signed by Identity (ES256, keys at /v1/identity/keys) with claims
+        `{ topic, epoch, host, aud, class, iat, exp }`. It names no community and no member.
+        `aud` is the audience Identity has registered for the requesting host key, so the router
+        can check `fetch` without keeping a list of audiences itself.
+
+    RefreshValid:
+      type: object
+      description: A refresh result for a card that still stands.
+      required: [handle, status, topics]
+      properties:
+        handle: { type: string, description: The handle as sent. }
+        status: { type: string, enum: [valid] }
+        topics:
+          type: array
+          items: { $ref: '#/components/schemas/HostTopic' }
+
+    RefreshEnded:
+      type: object
+      description: A refresh result for a card that no longer stands. Drop its row.
+      required: [handle, status, reason]
+      properties:
+        handle: { type: string, description: The handle as sent. }
+        status: { type: string, enum: [ended] }
+        reason:
+          type: string
+          enum: [revoked, expired, community_suspended, handle_invalid]
+
+    Notice:
+      description: What the router delivers to a receiving host. No content.
+      type: object
+      required: [send_id, topic, epoch, class, fetch, sent_at]
+      properties:
+        send_id: { type: string }
+        topic: { type: string }
+        epoch: { type: integer }
+        topic_epoch:
+          type: string
+          enum: [current, outgoing]
+        fetch:
+          type: object
+          required: [url, aud]
+          properties:
+            url:
+              type: string
+              format: uri
+              description: Where the phone fetches the content, presenting its card.
+            aud:
+              type: string
+              description: The audience the phone's presentation must name.
+        class:
+          type: string
+          enum: [access, news]
+          description: |
+            Copied from the grant. Informational for the receiving host, which has no duty that
+            depends on it; see Revocation.
+        sent_at: { type: string, format: date-time }
+
+paths:
+  /v1/notify/epochs:
+    get:
+      tags: [Epochs]
+      operationId: getEpochs
+      summary: The current epoch and its windows
+      security: []
+      responses:
+        '200':
+          description: Epoch timing. Public; no key.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [epoch, starts_at, ends_at, batch_opens_at, overlap_ends_at, epoch_days, overlap_days, batch_days]
+                properties:
+                  epoch: { type: integer }
+                  starts_at: { type: string, format: date-time }
+                  ends_at: { type: string, format: date-time }
+                  batch_opens_at:
+                    type: string
+                    format: date-time
+                    description: When refresh starts returning the next epoch's topics.
+                  overlap_ends_at:
+                    type: string
+                    format: date-time
+                    description: When the previous epoch's topics stop being accepted.
+                  epoch_days: { type: integer, example: 30 }
+                  overlap_days: { type: integer, example: 7 }
+                  batch_days: { type: integer, example: 7 }
+
+  /v1/identity/verify:
+    servers:
+      - url: https://identity.fascia.network
+    post:
+      tags: [Identity]
+      operationId: verifyWithTopics
+      summary: Verify a presentation and, on request, subscribe it (extension of identity.v1)
+      description: |
+        The existing verify operation of identity.v1, with one new request field. With
+        `topics: true` and a valid membership card, the response gains `subscription`. Without it,
+        nothing changes.
+      security: [{ hostKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [aud]
+              properties:
+                aud: { type: string }
+                topics:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: As identity.v1, plus `subscription` when asked for.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: '#/components/schemas/Subscription' }
+        '403':
+          description: '`audience_not_registered`, as identity.v1.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/identity/refresh:
+    servers:
+      - url: https://identity.fascia.network
+    post:
+      tags: [Identity]
+      operationId: refreshTopics
+      summary: Renew topics for still-valid cards, in one batch, without the phones
+      description: |
+        Send every handle you hold, at least once in each batch window. For each one Identity checks
+        the card against the revocation lists and its expiry, and returns the topics for the current
+        epoch, and in the batch window for the coming one too. Ended handles are dropped from your
+        table; nothing else needs to happen.
+
+        **Every result names its handle.** Match results to your rows by `handle`, never by position.
+        A result whose handle you did not send, or a handle with no result, means the batch is
+        corrupt: discard the whole response and retry, and drop nothing.
+
+        Identity keeps no record of a batch beyond its access log.
+
+        **Does not ship before `/v1/identity/revocations/changes`.**
+      security: [{ hostKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handles]
+              properties:
+                handles:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items: { type: string }
+      responses:
+        '200':
+          description: One result for each handle sent, each naming its handle.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [epoch, results]
+                properties:
+                  epoch: { type: integer }
+                  results:
+                    type: array
+                    items:
+                      oneOf:
+                        - $ref: '#/components/schemas/RefreshValid'
+                        - $ref: '#/components/schemas/RefreshEnded'
+                      discriminator:
+                        propertyName: status
+                        mapping:
+                          valid: '#/components/schemas/RefreshValid'
+                          ended: '#/components/schemas/RefreshEnded'
+        '400':
+          description: '`batch_too_large`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/identity/revocations/changes:
+    servers:
+      - url: https://identity.fascia.network
+    get:
+      tags: [Identity]
+      operationId: listRevocationChanges
+      summary: The withdrawals feed - which communities' revocation lists changed
+      security: []
+      description: |
+        The outbox. A feed of communities whose signed revocation list changed, after a cursor.
+        Fetch each changed list (`GET /v1/identity/communities/{id}/revocations`, identity.v1) and
+        drop every token row whose card it now names.
+
+        It names communities, not cards or hosts, so Identity keeps no record of which host holds
+        which card. Revocation lists are already public; this only says which to fetch.
+        Poll at most once a minute; the feed keeps 30 days of changes. Pages hold at most `limit`
+        changes, oldest first; while `has_more` is true, call again at once with the new cursor.
+
+        **Catching up.** A host up to 30 days behind walks forward from its cursor, or from the
+        oldest change kept. A host further behind gets `410` and does not re-read every list: it runs
+        `POST /v1/identity/refresh` over every handle it holds, which names exactly the cards that
+        ended, 1,000 at a time, then starts the feed again with no cursor.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string }
+          description: The cursor from the previous response. Omit to start from the oldest kept.
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        '200':
+          description: Changes after `since`, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, cursor, has_more]
+                properties:
+                  has_more:
+                    type: boolean
+                    description: True when more changes follow this page.
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      required: [community_id, list_version, changed_at]
+                      properties:
+                        community_id: { type: string, format: uuid }
+                        list_version: { type: integer }
+                        changed_at: { type: string, format: date-time }
+                  cursor: { type: string }
+        '410':
+          description: |
+            `cursor_expired`: the cursor is older than 30 days. Run a refresh over every handle you
+            hold, then start the feed again with no cursor. See "Catching up" above.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/identity/grants:
+    servers:
+      - url: https://identity.fascia.network
+    post:
+      tags: [Identity]
+      operationId: issueSendGrant
+      summary: A send grant for one community's topic, on a steward's presentation
+      description: |
+        The sending host forwards a presentation from a steward of `community_id`, or of a
+        community it sits `within`, with the audience `https://identity.fascia.network`. Identity
+        checks it, including the revocation lists, and signs a grant with the claims in `Grant`:
+        `{ topic, epoch, host, aud, class, iat, exp }`. The router checks the grant's signature and never learns the
+        community. Identity learns that the community sent at that time.
+      security: [{ hostKey: [], devicePresentation: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [community_id, class]
+              properties:
+                community_id: { type: string, format: uuid }
+                class:
+                  type: string
+                  enum: [access, news]
+      responses:
+        '200':
+          description: The grant, valid for 10 minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grant, topic, epoch, expires_at]
+                properties:
+                  grant: { $ref: '#/components/schemas/Grant' }
+                  topic: { type: string }
+                  epoch: { type: integer }
+                  expires_at: { type: string, format: date-time }
+        '403':
+          description: '`not_a_steward`, or a presentation failure as identity.v1.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/hosts/self:
+    put:
+      tags: [Router]
+      operationId: registerHost
+      summary: Where the router delivers notices to this host
+      security: [{ hostKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delivery_url]
+              properties:
+                delivery_url:
+                  type: string
+                  format: uri
+                  description: HTTPS. Receives `Notice` bodies signed by Relay.
+      responses:
+        '204':
+          description: |
+            Saved, and the delivery state is `pending`. The router sends a test notice within a
+            minute. If it is refused, the state becomes `failing`, the notice appears in the
+            dead-letter feed, and the KRC operator is alerted after an hour. Read the state with
+            `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
+            declared host whatever its state, and those not delivered in 24 hours reach the
+            dead-letter feed.
+        '400':
+          description: |
+            `delivery_url_invalid`: not HTTPS, or not a well-formed URL. Checked during the call;
+            the test notice is never part of this answer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [Router]
+      operationId: getHost
+      summary: This host's delivery address and whether the router can reach it
+      security: [{ hostKey: [] }]
+      responses:
+        '200':
+          description: The registration and its delivery state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery_url, state, since]
+                properties:
+                  delivery_url: { type: string, format: uri }
+                  state:
+                    type: string
+                    enum: [pending, verified, failing]
+                    description: |
+                      `pending`: registered, test notice not yet answered. `verified`: the last
+                      delivery succeeded. `failing`: the last delivery, test or real, was refused.
+                      Routing does not depend on the state.
+                  since:
+                    type: string
+                    format: date-time
+                    description: When the state last changed.
+                  last_error: { type: string }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: '`host_not_registered`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/hosts/self/topics:
+    put:
+      tags: [Router]
+      operationId: declareTopics
+      summary: Declare the topics this host has at least one subscriber on, for one epoch
+      description: |
+        Replaces this host's whole set for `epoch`. Presence only: send each topic once however
+        many of your phones hold it. Declare the coming epoch's set during the batch window.
+        The router cannot read a topic, so it checks only the epoch: a set for an epoch outside its
+        window is refused with `400 epoch_not_open`. Each topic's own `valid_until` reaches the host
+        from Identity, and is the host's to honour.
+      security: [{ hostKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [epoch, topics]
+              properties:
+                epoch: { type: integer }
+                topics:
+                  type: array
+                  maxItems: 100000
+                  uniqueItems: true
+                  items: { type: string }
+      responses:
+        '204': { description: Replaced. }
+        '400':
+          description: '`epoch_not_open`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/sends:
+    post:
+      tags: [Router]
+      operationId: send
+      summary: Route a notice to every other host with a subscriber on the grant's topic
+      description: |
+        The router checks the grant, then delivers a signed `Notice` to each declared host's
+        `delivery_url`, whatever that host's delivery state, retrying with backoff for 24 hours.
+        Your own host is skipped: deliver to your
+        own phones yourself (tier 1).
+      security: [{ hostKey: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grant, fetch]
+              properties:
+                grant: { $ref: '#/components/schemas/Grant' }
+                fetch:
+                  type: object
+                  required: [url, aud]
+                  properties:
+                    url: { type: string, format: uri }
+                    aud: { type: string }
+      responses:
+        '202':
+          description: Accepted for delivery.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [send_id, topic_epoch]
+                properties:
+                  send_id: { type: string }
+                  topic_epoch:
+                    type: string
+                    enum: [current, outgoing]
+                    description: '`outgoing` during an overlap window: your batch has not run.'
+        '403':
+          description: |
+            `grant_invalid`, `grant_expired`, `grant_wrong_host`, or `fetch_outside_audience`
+            (`fetch.aud` is not the grant's `aud`, or `fetch.url` does not sit under it).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: '`rate_limited`, with `Retry-After`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/sends/{send_id}:
+    get:
+      tags: [Router]
+      operationId: getSend
+      summary: The receipt for a send
+      description: |
+        Delivery state without counts, so a receipt never says how many hosts hold a topic.
+      security: [{ hostKey: [] }]
+      parameters:
+        - name: send_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [send_id, state]
+                properties:
+                  send_id: { type: string }
+                  state:
+                    type: string
+                    enum: [delivered, pending, some_failed, no_other_hosts]
+                  settled_at: { type: string, format: date-time }
+        '404':
+          description: '`send_not_found`, or a send made by another host.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/hosts/self/dead-letters:
+    get:
+      tags: [Router]
+      operationId: listDeadLetters
+      summary: Notices the router could not deliver to this host within 24 hours
+      description: |
+        **Every notice routed to this host and not delivered within 24 hours is here**, including a
+        refused test notice. The router never drops a notice because of a host's delivery state, so
+        an empty feed means nothing failed. Kept 14 days. The router also raises an alert to the KRC
+        operator when a host's delivery endpoint has failed for an hour, so an outage like a rejected
+        webhook cannot go unseen.
+      security: [{ hostKey: [] }]
+      responses:
+        '200':
+          description: Undelivered notices, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notices]
+                properties:
+                  notices:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Notice'
+                        - type: object
+                          properties:
+                            last_error: { type: string }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /notify/v1/keys:
+    get:
+      tags: [Router]
+      operationId: getRelayKeys
+      summary: The keys Relay signs notices with
+      security: []
+      description: |
+        A JWKS of P-256 keys. Each `Notice` is signed with HTTP Message Signatures (RFC 9421,
+        `ecdsa-p256-sha256`), covering the method, the target URI, `content-digest` and `created`.
+        Reject a notice older than 5 minutes or signed by a key not listed here.
+      responses:
+        '200':
+          description: JWKS.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items: { type: object }
+
+  /relay/envelopes:
+    post:
+      tags: [Envelopes]
+      operationId: postEnvelope
+      summary: Store one sealed envelope for a recipient key
+      description: |
+        **Never authenticated by the sender's identity** (an invariant). Two ways to post:
+
+        - **With a host key**: a host's server forwarding for its members. Counts against a quota
+          for that host (1,000 an hour at launch), never against the recipient's cap.
+        - **With no key**: phones without a host server, such as the Fascia app's. Limited by:
+          - the recipient's cap, **divided by sending address**: at most 20 envelopes waiting for
+            one recipient key from all anonymous senders, and at most 5 of them from one address;
+          - address and recipient together: 10 an hour from one address to one recipient key;
+          - a ceiling per address of 300 an hour across all recipients;
+          - IPv6 addresses counted by their /64.
+
+        **Room for a third way.** If anonymous posting is abused beyond these limits, the next step is
+        blinded posting tokens: a phone obtains a few while signed in, and spends one with a post
+        without Relay being able to link the two. That would be a third entry in `security`, beside
+        the host key and no key, so adding it breaks no existing client. It is not built until it is
+        needed.
+
+        Every refusal is `429 rate_limited` with `Retry-After`, and Relay counts refusals by address
+        so throttling shows in its figures. The figures above stand at launch, and are set again from
+        a month of Relay's refusal counts after it ships.
+
+        An envelope is at most 16 kB, lives at most 14 days, and is deleted when collected. It
+        carries no sender. Its schema is `sealed-envelope.json` in identity.v1.
+      security: [{ hostKey: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [v, to, epk, iv, ct, exp]
+              properties:
+                v: { type: integer, enum: [1] }
+                to: { type: string, description: "The recipient's device key, a did:key." }
+                epk: { type: string }
+                iv: { type: string }
+                ct: { type: string }
+                exp: { type: integer }
+      responses:
+        '202': { description: Stored. }
+        '400':
+          description: '`envelope_malformed`, `envelope_too_large` or `envelope_too_long_lived`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: '`rate_limited`, with `Retry-After`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [Envelopes]
+      operationId: collectEnvelopes
+      summary: Collect, and so delete, the envelopes addressed to the signing device
+      security: [{ devicePresentation: [] }]
+      responses:
+        '200':
+          description: The envelopes, which Relay deletes on answering.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [envelopes]
+                properties:
+                  envelopes:
+                    type: array
+                    items: { type: object }
+        '401':
+          description: A presentation failure, as identity.v1.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
