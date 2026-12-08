@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.5.0
+  version: 0.5.1
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -563,8 +563,10 @@ paths:
         and so is a community's status: `GET /v1/identity/communities/{id}/keys` (identity.v1)
         returns it without a key, because services that check cards offline need it. The feed
         reveals no fact about a named community that those do not. What it adds is the timeline: anyone
-        can read, with no key, when each community on the network was suspended and reinstated. A
-        steward should be told that a suspension of their community is public.
+        can read, with no key, when each community on the network was suspended and reinstated.
+        **The KRC tells the stewards.** When the KRC operator suspends a community, it tells that
+        community's stewards that the suspension can be seen by anyone, here and at
+        `GET /v1/identity/communities/{id}/keys`. A host has no duty to tell them.
 
         **Act on `kind`, never on `list_version`.** `list_version` describes the community's stored
         list, not the change. It does not advance on a `status` change, and two changes in a row may
@@ -1134,6 +1136,12 @@ paths:
           - a ceiling per address of 300 an hour across all recipients;
           - IPv6 addresses counted by their /64.
 
+        **A mailbox can be held full.** Four addresses, at 5 each, can fill one recipient key's
+        anonymous cap, and fill it again after each collect. Until the owner collects, every other
+        anonymous sender to that key gets `429`. Posts with a host key are not affected. Relay counts
+        full-mailbox refusals apart from the other limits, so this shows in its figures; if it does,
+        the next step is the one below.
+
         **Room for a third way.** If anonymous posting is abused beyond these limits, the next step is
         blinded posting tokens: a phone obtains a few while signed in, and spends one with a post
         without Relay being able to link the two. That would be a third entry in `security`, beside
@@ -1144,7 +1152,9 @@ paths:
         frees; a full mailbox answers an hour, since it empties only when its owner collects. A host
         key that is presented and wrong is `401 host_key_invalid`, never taken as no key.
 
-        **Relay stores and logs no sending address.** Hourly counts are kept in memory only. Refusals
+        **Relay's posting limits store and log no sending address; its edge log keeps the network
+        address of every request for 30 days (settled point 6).** The limits' hourly counts are kept
+        in memory only. Refusals
         are counted per limit and per day, with the number of distinct senders refused, counted by a
         hash whose key is never stored, so throttling shows in Relay's figures without naming anyone.
         The figures above stand at launch, and are set again from a month of those refusal counts.
