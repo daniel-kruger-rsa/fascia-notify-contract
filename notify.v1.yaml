@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.6.0
+  version: 0.6.1
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -9,12 +9,12 @@ info:
     (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
     (`GET /v1/notify/epochs`). At Relay, live since 8 December 2026: the router, every operation
     tagged Router, epoch timing, the posting limits on sends and on `/relay/envelopes`, a message on
-    every refusal, and `topics_declared` on `GET /notify/v1/hosts/self`. **Built, not yet live:** the
-    alert to the KRC operator when a host has failed for an hour, and again when it recovers, on the
-    KRC operators' phones in the Fascia app and posted to the KRC's chat channel, the way round a
-    failed push or a lost phone; until it is live, the alert is a line in Relay's log, which a person
-    reads. Also built and not yet live: the Fascia app's own host at Relay, described under "The
-    Fascia app's host", and `getNoticeContent`. Everything else this document describes is built.
+    every refusal, `topics_declared` on `GET /notify/v1/hosts/self`, the Fascia app's own host at
+    Relay, described under "The Fascia app's host", with `getNoticeContent`, and the alert to the
+    KRC operator when a host has failed for an hour, and again when it recovers, on the KRC
+    operators' phones in the Fascia app. **Built, not yet switched on:** posting the alert to the
+    KRC's chat channel as well, the way round a failed push or a lost phone. Everything else this
+    document describes is built.
     Reviewed in two drafts, on 7 December 2026, by
     the first host to build on it. The questions the drafts left open are settled at the end of
     this description, followed by the earlier promises this version supersedes.
@@ -173,8 +173,9 @@ info:
     10. **A host can read back what it declared** (decided 8 December 2026, from the first host's
         review of 0.4.1). `GET /notify/v1/hosts/self` answers `topics_declared`: for each open
         epoch, how many topics this host has declared and when the set was last accepted. Read it
-        after each daily declaration. A count of 0 beside a recent time means the router has lost
-        your topics: declare again. `404 host_not_registered` means it has lost your registration:
+        after each daily declaration. If you declared any topics, a count of 0 beside a recent time
+        means the router has lost them: declare again. A host whose phones hold no cards declares an
+        empty set, and reads 0 truly. `404 host_not_registered` means it has lost your registration:
         register and declare again. Without this, lost routing and a quiet week look the same, since
         a host declared on nothing gets no deliveries to fail.
     11. **A refresh result is `valid` or `ended`, and never anything else inside `notify.v1`**
@@ -828,8 +829,8 @@ paths:
             Saved, and the delivery state is `pending`. The router sends a test notice (`test: true`)
             within seconds. If it is refused, the state becomes `failing`, the notice appears in the
             dead-letter feed, and after an hour the router raises an alert to the KRC operator.
-            It reaches the KRC operators' phones and the KRC's chat channel (built, not yet live;
-            until then it is a line in Relay's log, which a person reads). Read the state with `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
+            It reaches the KRC operators' phones, and is a line in Relay's log; posting it to the
+            KRC's chat channel too is built and not yet switched on. Read the state with `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
             declared host whatever its state, and those not delivered in 24 hours reach the
             dead-letter feed.
         '400':
@@ -889,8 +890,9 @@ paths:
                           format: date-time
                           description: |
                             When this host's set for the epoch was last accepted. Absent if it
-                            has never declared one. A count of 0 beside a recent `at` means the
-                            router has lost your topics: declare again.
+                            has never declared one. If your last set was not empty, a count of 0
+                            beside a recent `at` means the router has lost your topics: declare
+                            again. After an empty set, 0 is the true count.
         '401':
           description: '`host_key_invalid`'
           content:
@@ -1111,7 +1113,7 @@ paths:
         the same as something having been routed: to tell a quiet week from lost routing, read
         `topics_declared` (settled point 10). Kept 14 days. The router also raises an alert to the
         KRC operator when a host's delivery endpoint has failed for an hour, on the operators' phones
-        and in the KRC's chat channel (built, not yet live; until then a line in Relay's log). The
+        (posting it to the KRC's chat channel too is built and not yet switched on). The
         KRC answers it as a person can, so do not count on it: watch your own state and this feed. A failed delivery is tried again after 30 seconds, doubling to
         an hour at most, until 24 hours have passed.
       security: [{ hostKey: [] }]
