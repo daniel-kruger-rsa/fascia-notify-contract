@@ -1,14 +1,14 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.4.0
+  version: 0.4.1
   description: |
-    **Built so far, all live since 7 December 2026.** At Identity: the withdrawals feed
+    **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
     `topics: true`), the refresh batch (`POST /v1/identity/refresh`), send grants
     (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
-    (`GET /v1/notify/epochs`). At Relay: the router, every operation tagged Router, and epoch
-    timing. **Not built yet:** the posting limits, on sends and on `/relay/envelopes`. Reviewed in
+    (`GET /v1/notify/epochs`). At Relay, live since 8 December 2026: the router, every operation
+    tagged Router, and epoch timing. **Not built yet:** the posting limits, on sends and on `/relay/envelopes`. Reviewed in
     two drafts, on 7 December 2026, by the first host to build on it. The questions the drafts left open are settled at the
     end of this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
