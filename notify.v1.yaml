@@ -1,14 +1,15 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.3.1
+  version: 0.4.0
   description: |
-    **Built so far, live at Identity:** the withdrawals feed
+    **Built so far, all live since 7 December 2026.** At Identity: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
-    `topics: true`), the refresh batch (`POST /v1/identity/refresh`) and send grants
-    (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`), and epoch timing
-    (`GET /v1/notify/epochs`), all since 7 December 2026. Nothing at Relay is built yet. Reviewed in two drafts, on 7 December 2026, by
-    the first host to build on it. The questions the drafts left open are settled at the
+    `topics: true`), the refresh batch (`POST /v1/identity/refresh`), send grants
+    (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
+    (`GET /v1/notify/epochs`). At Relay: the router, every operation tagged Router, and epoch
+    timing. **Not built yet:** the posting limits, on sends and on `/relay/envelopes`. Reviewed in
+    two drafts, on 7 December 2026, by the first host to build on it. The questions the drafts left open are settled at the
     end of this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
     affects.
@@ -185,6 +186,9 @@ components:
             retry_after_seconds:
               type: integer
               description: On `rate_limited`, the same figure as the `Retry-After` header.
+            field:
+              type: string
+              description: On a send's grant refusals, which grant was refused, `grant` or `outgoing_grant`.
 
     Topic:
       type: object
@@ -317,6 +321,11 @@ components:
       required: [send_id, topic, epoch, class, fetch, sent_at]
       properties:
         send_id: { type: string }
+        test:
+          type: boolean
+          description: |
+            True only on the test notice the router sends when a host registers. Its `topic` is
+            empty and it has nothing to fetch: answer `2xx` and do nothing else.
         topic: { type: string }
         epoch: { type: integer }
         topic_epoch:
@@ -717,12 +726,17 @@ paths:
                 delivery_url:
                   type: string
                   format: uri
-                  description: HTTPS. Receives `Notice` bodies signed by Relay.
+                  description: |
+                    HTTPS, to a public name, with no credentials or fragment. Not `localhost`, a
+                    name with no dot, or an address in a private, loopback or link-local range.
+                    Receives `Notice` bodies signed by Relay, as `POST` with `content-type:
+                    application/json`. Any `2xx` is a delivery. Redirects are not followed, and an
+                    answer slower than 10 seconds is a failure.
       responses:
         '204':
           description: |
-            Saved, and the delivery state is `pending`. The router sends a test notice within a
-            minute. If it is refused, the state becomes `failing`, the notice appears in the
+            Saved, and the delivery state is `pending`. The router sends a test notice (`test: true`)
+            within seconds. If it is refused, the state becomes `failing`, the notice appears in the
             dead-letter feed, and the KRC operator is alerted after an hour. Read the state with
             `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
             declared host whatever its state, and those not delivered in 24 hours reach the
@@ -785,9 +799,14 @@ paths:
       description: |
         Replaces this host's whole set for `epoch`. Presence only: send each topic once however
         many of your phones hold it. Declare the coming epoch's set during the batch window.
-        The router cannot read a topic, so it checks only the epoch: a set for an epoch outside its
-        window is refused with `400 epoch_not_open`. Each topic's own `valid_until` reaches the host
-        from Identity, and is the host's to honour.
+        The router cannot read a topic, so it checks only its form (16 bytes, base64url, 22
+        characters) and the epoch. Open epochs are the current one, the coming one once its batch
+        window opens, and the outgoing one during the overlap. Each topic's own `valid_until`
+        reaches the host from Identity, and is the host's to honour.
+
+        **Declare again whenever your set changes, and at least once a day.** Replacing a set with
+        itself costs nothing, and the router keeps no backup: after a loss of its data, daily
+        declarations are what restore routing.
       security: [{ hostKey: [] }]
       requestBody:
         required: true
@@ -806,7 +825,19 @@ paths:
       responses:
         '204': { description: Replaced. }
         '400':
-          description: '`epoch_not_open`'
+          description: |
+            `epoch_not_open`, or `body_malformed`: a topic not of the form above, a topic twice, or
+            more than 100,000.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: '`host_not_registered`: register a delivery URL first.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -824,8 +855,15 @@ paths:
         `outgoing_grant`. The router delivers one notice to each host declared on either topic. A
         host declared on both gets one notice, on the current topic. Each notice carries the topic
         that host declared.
-        Your own host is skipped: deliver to your
-        own phones yourself (tier 1).
+        Your own host is skipped: deliver to your own phones yourself (tier 1).
+
+        **`Idempotency-Key`** is 1 to 64 printable ASCII characters. The same key with the same body
+        answers the first send again and routes nothing; with another body it is
+        `409 idempotency_key_reused`. Keys are kept with their send for 14 days.
+
+        **A grant is routed only while its epoch is current, or outgoing in its overlap.** The router
+        holds Identity's keys and fetches them again, at most once a minute, when a grant names a
+        `kid` it does not hold.
       security: [{ hostKey: [] }]
       parameters:
         - name: Idempotency-Key
@@ -867,15 +905,36 @@ paths:
                     type: string
                     enum: [current, outgoing]
                     description: '`outgoing` during an overlap window: your batch has not run.'
+        '400':
+          description: '`idempotency_key_invalid`, or `body_malformed` (no `fetch`, or not JSON).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '403':
           description: |
-            `grant_invalid`, `grant_expired`, `grant_wrong_host`, or `fetch_outside_audience`
-            (`fetch.aud` is not the grant's `aud`, or `fetch.url` does not sit under it).
+            `grant_invalid`, `grant_expired`, `grant_wrong_host`, each with `field` naming the
+            grant; or `fetch_outside_audience` (`fetch.aud` is not the grant's `aud`, or
+            `fetch.url` does not sit under it: HTTPS, the same origin, and at or below its path).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: '`idempotency_key_reused`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: '`identity_unavailable`: the grant names a key the router does not hold, and Identity could not be reached to fetch it.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429':
-          description: '`rate_limited`, with `Retry-After`.'
+          description: '`rate_limited`, with `Retry-After`. Not answered until the posting limits are built.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -887,6 +946,9 @@ paths:
       summary: The receipt for a send
       description: |
         Delivery state without counts, so a receipt never says how many hosts hold a topic.
+        `no_other_hosts`: no other host had declared the topic. `pending`: a notice is still being
+        tried. `some_failed`: none pending, and at least one became a dead letter. `delivered`:
+        every notice was delivered. Kept 14 days.
       security: [{ hostKey: [] }]
       parameters:
         - name: send_id
@@ -907,6 +969,11 @@ paths:
                     type: string
                     enum: [delivered, pending, some_failed, no_other_hosts]
                   settled_at: { type: string, format: date-time }
+        '401':
+          description: '`host_key_invalid`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: '`send_not_found`, or a send made by another host.'
           content:
@@ -923,7 +990,8 @@ paths:
         refused test notice. The router never drops a notice because of a host's delivery state, so
         an empty feed means nothing failed. Kept 14 days. The router also raises an alert to the KRC
         operator when a host's delivery endpoint has failed for an hour, so an outage like a rejected
-        webhook cannot go unseen.
+        webhook cannot go unseen. A failed delivery is tried again after 30 seconds, doubling to
+        an hour at most, until 24 hours have passed.
       security: [{ hostKey: [] }]
       responses:
         '200':
@@ -956,8 +1024,16 @@ paths:
       security: []
       description: |
         A JWKS of P-256 keys. Each `Notice` is signed with HTTP Message Signatures (RFC 9421,
-        `ecdsa-p256-sha256`), covering the method, the target URI, `content-digest` and `created`.
-        Reject a notice older than 5 minutes or signed by a key not listed here.
+        `ecdsa-p256-sha256`), covering the method, the target URI, `content-digest` and `created`:
+
+        - `Content-Digest: sha-256=:<base64 of SHA-256 of the body>:` (RFC 9530);
+        - `Signature-Input: sig1=("@method" "@target-uri" "content-digest");created=<unix>;keyid="<kid>";alg="ecdsa-p256-sha256"`;
+        - `Signature: sig1=:<base64 of the 64-byte r||s signature>:`.
+
+        `@target-uri` is your `delivery_url` exactly as registered, whatever a proxy in front of you
+        rewrites. Reject a notice older than 5 minutes or signed by a key not listed here, and fetch
+        this set again when you meet a `kid` you do not hold. A retired key stays listed for a day.
+        Served `public, max-age=300`.
       responses:
         '200':
           description: JWKS.
