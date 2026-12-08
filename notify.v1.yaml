@@ -1,16 +1,20 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.4.1
+  version: 0.5.0
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
     `topics: true`), the refresh batch (`POST /v1/identity/refresh`), send grants
     (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
     (`GET /v1/notify/epochs`). At Relay, live since 8 December 2026: the router, every operation
-    tagged Router, and epoch timing. **Not built yet:** the posting limits, on sends and on `/relay/envelopes`. Reviewed in
-    two drafts, on 7 December 2026, by the first host to build on it. The questions the drafts left open are settled at the
-    end of this description, followed by the earlier promises this version supersedes.
+    tagged Router, epoch timing, the posting limits on sends and on `/relay/envelopes`, a message on
+    every refusal, and `topics_declared` on `GET /notify/v1/hosts/self`. **Not built yet:** the
+    alert to the KRC operator when a host has failed for an hour. Today it is a line in Relay's log,
+    which a person reads; nothing pages anyone. Everything else this document describes is built.
+    Reviewed in two drafts, on 7 December 2026, by
+    the first host to build on it. The questions the drafts left open are settled at the end of
+    this description, followed by the earlier promises this version supersedes.
     `CHANGELOG.md`, published beside this file, names for each version the promise each change
     affects.
 
@@ -128,6 +132,22 @@ info:
        is for one epoch's topic. In the 7 days after an epoch starts, a host that missed its batch
        holds only the outgoing topic, so a grant for the current one alone would not reach it.
        Identity issues both, and a send carries both.
+    9. **Every change in the feed carries `list_version` and `changed_at`, whatever its kind**
+       (decided 8 December 2026, from the first host's review of 0.3.1). So a kind added later
+       validates as a `ListChange` for a client that does not know it. `list_version` is the
+       community's stored list `seq` at that moment, or 0.
+    10. **A host can read back what it declared** (decided 8 December 2026, from the first host's
+        review of 0.4.1). `GET /notify/v1/hosts/self` answers `topics_declared`: for each open
+        epoch, how many topics this host has declared and when the set was last accepted. Read it
+        after each daily declaration. A count of 0 beside a recent time means the router has lost
+        your topics: declare again. `404 host_not_registered` means it has lost your registration:
+        register and declare again. Without this, lost routing and a quiet week look the same, since
+        a host declared on nothing gets no deliveries to fail.
+    11. **A refresh result is `valid` or `ended`, and never anything else inside `notify.v1`**
+        (decided 8 December 2026, from the first host's review of 0.3.1). A third outcome would be
+        a new major version. So `results[]` keeps its `discriminator`, unlike the feed's
+        `changes[]`, whose kinds may grow. An `ended` result's `reason` may grow: whatever the
+        reason, drop the row.
 
     ## Promises superseded
 
@@ -141,7 +161,8 @@ info:
        topic.
     2. **"Five stays the floor for any count Fascia reports."** Superseded by reporting no counts.
        The rail reports no count of members, devices or hosts: declarations are presence only, and
-       receipts carry no counts. Relay's refusal counts are by sending address, not by community.
+       receipts carry no counts. Relay's refusal counts are per limit and per day, and keep no
+       sending address.
   license:
     name: MIT
     url: https://opensource.org/license/mit
@@ -181,8 +202,12 @@ components:
           type: object
           required: [code, message]
           properties:
-            code: { type: string }
-            message: { type: string }
+            code:
+              type: string
+              description: What happened, for the client to act on.
+            message:
+              type: string
+              description: The same, for the person reading the log. Always present; never parse it.
             retry_after_seconds:
               type: integer
               description: On `rate_limited`, the same figure as the `Retry-After` header.
@@ -263,7 +288,8 @@ components:
             validates here: a client on an older version treats it as `list`, and fetches the list
             again. A new kind comes only with a new minor version of this contract, but the feed is
             not versioned, so every client meets it on the day it ships. This is why the schema
-            accepts it.
+            accepts it, and why every kind carries `list_version` and `changed_at` (settled point
+            9).
         list_version:
           type: integer
           description: |
@@ -313,7 +339,10 @@ components:
         status: { type: string, enum: [ended] }
         reason:
           type: string
-          enum: [revoked, expired, community_suspended, handle_invalid]
+          description: |
+            `revoked`, `expired`, `community_suspended` or `handle_invalid` today. A minor version
+            may add more. Whatever the reason, drop the row (settled point 11).
+          example: revoked
 
     Notice:
       description: What the router delivers to a receiving host. No content.
@@ -325,7 +354,10 @@ components:
           type: boolean
           description: |
             True only on the test notice the router sends when a host registers. Its `topic` is
-            empty and it has nothing to fetch: answer `2xx` and do nothing else.
+            empty, and its `fetch` is a placeholder at Relay that serves nothing:
+            `{ url: "https://relay.fascia.network/notify/v1/test", aud: "https://relay.fascia.network" }`.
+            So it validates as a `Notice` like any other. Never hand it to a phone: answer `2xx`
+            and do nothing else.
         topic: { type: string }
         epoch: { type: integer }
         topic_epoch:
@@ -333,6 +365,7 @@ components:
           enum: [current, outgoing]
         fetch:
           type: object
+          description: On every notice. On the test notice it is the placeholder described at `test`.
           required: [url, aud]
           properties:
             url:
@@ -484,6 +517,10 @@ paths:
                   epoch: { type: integer }
                   results:
                     type: array
+                    description: |
+                      Dispatch on `status`: `valid` or `ended`. No other value comes inside
+                      `notify.v1` (settled point 11), so unlike the feed's `changes[]` this keeps
+                      its `discriminator`.
                     items:
                       oneOf:
                         - $ref: '#/components/schemas/RefreshValid'
@@ -640,7 +677,7 @@ paths:
                   expires_at:
                     type: string
                     format: date-time
-                    description: When both grants expire.
+                    description: When the grant expires, and the `outgoing` one with it.
                   outgoing:
                     type: object
                     description: |
@@ -737,8 +774,9 @@ paths:
           description: |
             Saved, and the delivery state is `pending`. The router sends a test notice (`test: true`)
             within seconds. If it is refused, the state becomes `failing`, the notice appears in the
-            dead-letter feed, and the KRC operator is alerted after an hour. Read the state with
-            `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
+            dead-letter feed, and after an hour the router raises an alert to the KRC operator.
+            **Today that alert is a line in Relay's log**, which a person reads; nothing pages
+            anyone yet. Read the state with `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
             declared host whatever its state, and those not delivered in 24 hours reach the
             dead-letter feed.
         '400':
@@ -756,16 +794,16 @@ paths:
     get:
       tags: [Router]
       operationId: getHost
-      summary: This host's delivery address and whether the router can reach it
+      summary: This host's delivery address, whether the router can reach it, and what it has declared
       security: [{ hostKey: [] }]
       responses:
         '200':
-          description: The registration and its delivery state.
+          description: The registration, its delivery state, and its declarations.
           content:
             application/json:
               schema:
                 type: object
-                required: [delivery_url, state, since]
+                required: [delivery_url, state, since, topics_declared]
                 properties:
                   delivery_url: { type: string, format: uri }
                   state:
@@ -780,6 +818,26 @@ paths:
                     format: date-time
                     description: When the state last changed.
                   last_error: { type: string }
+                  topics_declared:
+                    type: array
+                    description: |
+                      One entry for each epoch open for declarations now, newest first (settled
+                      point 10). A count, never the topics.
+                    items:
+                      type: object
+                      required: [epoch, count]
+                      properties:
+                        epoch: { type: integer }
+                        count:
+                          type: integer
+                          description: How many topics this host has declared for the epoch now.
+                        at:
+                          type: string
+                          format: date-time
+                          description: |
+                            When this host's set for the epoch was last accepted. Absent if it
+                            has never declared one. A count of 0 beside a recent `at` means the
+                            router has lost your topics: declare again.
         '401':
           description: '`host_key_invalid`'
           content:
@@ -806,7 +864,8 @@ paths:
 
         **Declare again whenever your set changes, and at least once a day.** Replacing a set with
         itself costs nothing, and the router keeps no backup: after a loss of its data, daily
-        declarations are what restore routing.
+        declarations are what restore routing. After each, read `topics_declared` on
+        `GET /notify/v1/hosts/self` (settled point 10).
       security: [{ hostKey: [] }]
       requestBody:
         required: true
@@ -864,6 +923,13 @@ paths:
         **A grant is routed only while its epoch is current, or outgoing in its overlap.** The router
         holds Identity's keys and fetches them again, at most once a minute, when a grant names a
         `kid` it does not hold.
+
+        **Posting limits:** 1,000 sends an hour from one host, and 30 an hour to one topic from all
+        hosts together, so no single steward's card can flood a community. Only a send that passes
+        every other check is counted, and a repeat with the same `Idempotency-Key` is not counted
+        again. Over either limit the send is `429 rate_limited`, with `Retry-After` saying when a
+        place frees. The figures stand at launch and are set again from a month of Relay's refusal
+        counts (settled point 3).
       security: [{ hostKey: [] }]
       parameters:
         - name: Idempotency-Key
@@ -934,7 +1000,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429':
-          description: '`rate_limited`, with `Retry-After`. Not answered until the posting limits are built.'
+          description: '`rate_limited`, with `Retry-After`: over 1,000 sends an hour from this host, or 30 an hour to this topic.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -988,9 +1054,12 @@ paths:
       description: |
         **Every notice routed to this host and not delivered within 24 hours is here**, including a
         refused test notice. The router never drops a notice because of a host's delivery state, so
-        an empty feed means nothing failed. Kept 14 days. The router also raises an alert to the KRC
-        operator when a host's delivery endpoint has failed for an hour, so an outage like a rejected
-        webhook cannot go unseen. A failed delivery is tried again after 30 seconds, doubling to
+        an empty feed means nothing failed. It also means nothing routed to you failed, which is not
+        the same as something having been routed: to tell a quiet week from lost routing, read
+        `topics_declared` (settled point 10). Kept 14 days. The router also raises an alert to the
+        KRC operator when a host's delivery endpoint has failed for an hour. **Today that alert is a
+        line in Relay's log**, which a person reads; nothing pages anyone yet, so do not count on
+        it: watch your own state and this feed. A failed delivery is tried again after 30 seconds, doubling to
         an hour at most, until 24 hours have passed.
       security: [{ hostKey: [] }]
       responses:
@@ -1055,8 +1124,9 @@ paths:
       description: |
         **Never authenticated by the sender's identity** (an invariant). Two ways to post:
 
-        - **With a host key**: a host's server forwarding for its members. Counts against a quota
-          for that host (1,000 an hour at launch), never against the recipient's cap.
+        - **With a host key**: a host's server forwarding for its members, with the same Relay host
+          key its router operations use. Counts against a quota for that host (1,000 an hour at
+          launch), never against the recipient's cap.
         - **With no key**: phones without a host server, such as the Fascia app's. Limited by:
           - the recipient's cap, **divided by sending address**: at most 20 envelopes waiting for
             one recipient key from all anonymous senders, and at most 5 of them from one address;
@@ -1070,9 +1140,14 @@ paths:
         the host key and no key, so adding it breaks no existing client. It is not built until it is
         needed.
 
-        Every refusal is `429 rate_limited` with `Retry-After`, and Relay counts refusals by address
-        so throttling shows in its figures. The figures above stand at launch, and are set again from
-        a month of Relay's refusal counts after it ships.
+        Every refusal is `429 rate_limited` with `Retry-After`. An hourly limit answers when a place
+        frees; a full mailbox answers an hour, since it empties only when its owner collects. A host
+        key that is presented and wrong is `401 host_key_invalid`, never taken as no key.
+
+        **Relay stores and logs no sending address.** Hourly counts are kept in memory only. Refusals
+        are counted per limit and per day, with the number of distinct senders refused, counted by a
+        hash whose key is never stored, so throttling shows in Relay's figures without naming anyone.
+        The figures above stand at launch, and are set again from a month of those refusal counts.
 
         An envelope is at most 16 kB, lives at most 14 days, and is deleted when collected. It
         carries no sender. Its schema is `sealed-envelope.json` in identity.v1.
@@ -1094,7 +1169,17 @@ paths:
       responses:
         '202': { description: Stored. }
         '400':
-          description: '`envelope_malformed`, `envelope_too_large` or `envelope_too_long_lived`.'
+          description: '`envelope_malformed`, `envelope_expired` (its `exp` has passed) or `envelope_too_long_lived`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: '`host_key_invalid`: an `Authorization` header that is not a Relay host key.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: '`envelope_too_large`: over 16 kB.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
