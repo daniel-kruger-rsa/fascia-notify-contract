@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.5.1
+  version: 0.6.0
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -9,9 +9,12 @@ info:
     (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
     (`GET /v1/notify/epochs`). At Relay, live since 8 December 2026: the router, every operation
     tagged Router, epoch timing, the posting limits on sends and on `/relay/envelopes`, a message on
-    every refusal, and `topics_declared` on `GET /notify/v1/hosts/self`. **Not built yet:** the
-    alert to the KRC operator when a host has failed for an hour. Today it is a line in Relay's log,
-    which a person reads; nothing pages anyone. Everything else this document describes is built.
+    every refusal, and `topics_declared` on `GET /notify/v1/hosts/self`. **Built, not yet live:** the
+    alert to the KRC operator when a host has failed for an hour, and again when it recovers, on the
+    KRC operators' phones in the Fascia app and posted to the KRC's chat channel, the way round a
+    failed push or a lost phone; until it is live, the alert is a line in Relay's log, which a person
+    reads. Also built and not yet live: the Fascia app's own host at Relay, described under "The
+    Fascia app's host", and `getNoticeContent`. Everything else this document describes is built.
     Reviewed in two drafts, on 7 December 2026, by
     the first host to build on it. The questions the drafts left open are settled at the end of
     this description, followed by the earlier promises this version supersedes.
@@ -74,10 +77,41 @@ info:
     - **The router** holds no roster and cannot name a community. It keeps which hosts have at least
       one subscriber on each topic, and the time and volume of sends, for receipts and abuse limits.
       It holds no devices and no content.
-    - **Relay**, as the Fascia app's backend, holds a device key with one push token for each Fascia-app
-      phone, dropped after 60 days unused; and sealed envelopes, each addressed to a recipient key,
-      deleted when collected and after 14 days at most. Its edge log keeps the network address and time
-      of each request for 30 days.
+    - **Relay** runs the router, and also the Fascia app's own host (below). As the router it keeps
+      only what the router keeps. As the Fascia app's host it keeps what any host keeps for its own
+      phones, and nothing of any other host's:
+      - a device key with one push token for each Fascia-app phone, dropped after 60 days unused;
+      - for each Fascia-app phone that subscribes, the topics, refresh handle and claim ids of its
+        cards, and so which communities its cards count in, until the card ends or its handle expires;
+      - each Fascia-app phone's notices, for 30 days;
+      - the content of notices sent by Fascia-app stewards, each with its community, for 30 days.
+
+      Relay also keeps the alerts it raises to the KRC operator, for 30 days, and the passport keys of
+      the KRC operators it wakes for them; and sealed envelopes, each addressed to a recipient key,
+      deleted when collected and after 14 days at most. Its edge log keeps the network address and time of each request for
+      30 days.
+
+      **The router and the Fascia app's host share one service and one database.** The router's code
+      reads no table of the host's, and no other host has such a neighbour. The KRC, which runs
+      Relay, could join the two. The invariant that the router cannot name a community is about what
+      the router keeps; it does not make Relay as a whole unable to.
+
+    ## The Fascia app's host
+
+    "The Fascia app is one more host; Relay is its backend." That host is part of Relay, and keeps
+    every duty this document gives a host: it subscribes its phones' cards with `topics: true`,
+    declares its topics whenever its set changes and at least daily, registers a delivery URL, reads
+    the withdrawals feed and runs the refresh batch. It reaches the router with a Relay host key of its
+    own, `fascia-app`, as every host does, and Identity knows it by an Identity host key of the same id.
+
+    - **Sends from its stewards** carry a grant from Identity, as any send does. The content stays at
+      Relay, and the notice's `fetch.url` is `https://relay.fascia.network/relay/notify/content/{id}`,
+      with `fetch.aud` `https://relay.fascia.network`.
+    - **Its own phones** get those notices from the host directly (tier 1); other hosts get them from the
+      router.
+    - **Another host's phone** fetches the content with `getNoticeContent`, presenting a card that
+      counts in the notice's community.
+
 
     ## Topics and epochs
 
@@ -176,6 +210,8 @@ tags:
     description: Operations served by Fascia Identity. They move to identity.v1 once agreed.
   - name: Router
     description: Declarations, sends, receipts and dead letters, at Relay.
+  - name: Content
+    description: The content of notices sent from the Fascia app, which any host's phone fetches with its card.
   - name: Envelopes
     description: The sealed-envelope store at Relay, with its posting limits.
 
@@ -343,6 +379,21 @@ components:
             `revoked`, `expired`, `community_suspended` or `handle_invalid` today. A minor version
             may add more. Whatever the reason, drop the row (settled point 11).
           example: revoked
+
+    NoticeContent:
+      type: object
+      description: A notice's content as the Fascia app's host serves it.
+      required: [id, community_id, class, title, text, sent_at]
+      properties:
+        id: { type: string }
+        community_id:
+          type: string
+          format: uuid
+          description: The community the notice was sent to. A card that counts in it, or in one below it, may read it.
+        class: { type: string, enum: [access, news] }
+        title: { type: string, maxLength: 120 }
+        text: { type: string, maxLength: 2000 }
+        sent_at: { type: string, format: date-time }
 
     Notice:
       description: What the router delivers to a receiving host. No content.
@@ -777,8 +828,8 @@ paths:
             Saved, and the delivery state is `pending`. The router sends a test notice (`test: true`)
             within seconds. If it is refused, the state becomes `failing`, the notice appears in the
             dead-letter feed, and after an hour the router raises an alert to the KRC operator.
-            **Today that alert is a line in Relay's log**, which a person reads; nothing pages
-            anyone yet. Read the state with `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
+            It reaches the KRC operators' phones and the KRC's chat channel (built, not yet live;
+            until then it is a line in Relay's log, which a person reads). Read the state with `GET /notify/v1/hosts/self`. The state is information only: notices are routed to every
             declared host whatever its state, and those not delivered in 24 hours reach the
             dead-letter feed.
         '400':
@@ -1059,9 +1110,9 @@ paths:
         an empty feed means nothing failed. It also means nothing routed to you failed, which is not
         the same as something having been routed: to tell a quiet week from lost routing, read
         `topics_declared` (settled point 10). Kept 14 days. The router also raises an alert to the
-        KRC operator when a host's delivery endpoint has failed for an hour. **Today that alert is a
-        line in Relay's log**, which a person reads; nothing pages anyone yet, so do not count on
-        it: watch your own state and this feed. A failed delivery is tried again after 30 seconds, doubling to
+        KRC operator when a host's delivery endpoint has failed for an hour, on the operators' phones
+        and in the KRC's chat channel (built, not yet live; until then a line in Relay's log). The
+        KRC answers it as a person can, so do not count on it: watch your own state and this feed. A failed delivery is tried again after 30 seconds, doubling to
         an hour at most, until 24 hours have passed.
       security: [{ hostKey: [] }]
       responses:
@@ -1117,6 +1168,53 @@ paths:
                   keys:
                     type: array
                     items: { type: object }
+
+  /relay/notify/content/{id}:
+    get:
+      tags: [Content]
+      operationId: getNoticeContent
+      summary: The content of a notice a Fascia-app steward sent, for a card that counts in its community
+      description: |
+        Fetched by the phone a notice reached, in any host's app, at the notice's `fetch.url`. The
+        presentation names `fetch.aud` (`https://relay.fascia.network`), method `GET`, the path of
+        `fetch.url`, and carries the card that counts in the notice's community: that community's own
+        card, or a card of a community below it. Relay checks it as Identity does, including the
+        revocation lists.
+
+        Kept for 30 days from the send. A withdrawn card, or a card of another community, is refused, so
+        a phone still in a receiving host's table after its card ended gets a wake with nothing it can
+        fetch, as "Revocation" says.
+      security: [{ devicePresentation: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: The content.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoticeContent' }
+        '401':
+          description: |
+            The presentation fails, with the code `POST /v1/identity/verify` would give:
+            `presentation_missing`, `audience_mismatch`, `presentation_stale` (with `server_time`),
+            `presentation_replayed`, `request_mismatch`, `signature_invalid`, `claim_invalid` (with
+            `rule`) or `claim_revoked`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: '`not_a_member`: no card presented counts in the notice''s community.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: '`notice_unknown`: no notice with that id, or it is more than 30 days old.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /relay/envelopes:
     post:
