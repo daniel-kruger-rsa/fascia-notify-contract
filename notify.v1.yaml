@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.7.0
+  version: 0.7.1
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -319,6 +319,10 @@ components:
         - **`host`:** the id of the host key that asked for it.
         - **`aud`:** the audience Identity has registered for that host key, so the router can
           check `fetch` without keeping a list of audiences itself.
+        - **`class`:** `access` or `news`, as the grant request asked; never anything else
+          inside `notify.v1` (settled point 12). `access` binds the sender to check each card at
+          send time.
+        - **`iat`:** when Identity issued the grant, in seconds since the Unix epoch.
         - **`exp`:** `iat` plus 600 seconds.
 
     ListChange:
