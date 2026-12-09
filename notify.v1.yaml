@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.7.1
+  version: 0.7.2
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -174,9 +174,10 @@ info:
         epoch, how many topics this host has declared and when the set was last accepted. Read it
         after each daily declaration. If you declared any topics, a count of 0 beside a recent time
         means the router has lost them: declare again. A host whose phones hold no cards declares an
-        empty set, and reads 0 truly. `404 host_not_registered` means it has lost your registration:
-        register and declare again. Without this, lost routing and a quiet week look the same, since
-        a host declared on nothing gets no deliveries to fail.
+        empty set, and reads 0 truly. `404 host_not_registered` means the router holds no
+        registration for your key: either you have never registered, or it has lost yours. A host
+        that has registered reads it as lost: register and declare again. Without this, lost routing
+        and a quiet week look the same, since a host declared on nothing gets no deliveries to fail.
     11. **A refresh result is `valid` or `ended`, and never anything else inside `notify.v1`**
         (decided 8 December 2026, from the first host's review of 0.3.1). A third outcome would be
         a new major version. So `results[]` keeps its `discriminator`, unlike the feed's
@@ -928,7 +929,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
-          description: '`host_not_registered`'
+          description: |
+            `host_not_registered`: the router holds no registration for this host key. Either this
+            host has never registered a delivery URL, or the router has lost its registration. A host
+            that has registered reads it as lost: register and declare again (settled point 10).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
