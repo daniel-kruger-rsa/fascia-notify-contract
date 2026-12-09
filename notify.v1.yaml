@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.6.2
+  version: 0.7.0
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -182,6 +182,17 @@ info:
         a new major version. So `results[]` keeps its `discriminator`, unlike the feed's
         `changes[]`, whose kinds may grow. An `ended` result's `reason` may grow: whatever the
         reason, drop the row.
+    12. **`class` is `access` or `news`, and never anything else inside `notify.v1`** (decided
+        9 December 2026, from the first host's review of 0.6.2). A third class would be a new major
+        version. It stays closed, unlike the feed's `kind`, because `access` puts a duty on the
+        sender, to check the card at send time, so an unknown class could not safely be read as
+        `news`. This holds wherever `class` appears: the grant request, the grant, `Notice` and
+        `NoticeContent`.
+    13. **Every sender serves `NoticeContent` at `fetch.url`** (decided 9 December 2026, from the
+        first host's review of 0.6.2). It is a floor: a sender may add fields, and a reader ignores
+        any field it does not know. So a phone in any host's app can show any community's notice
+        without knowing who sent it. How a sender checks the card a phone presents is its own, within
+        settled point 5 and "Revocation"; the Fascia app's host does it as `getNoticeContent` says.
 
     ## Promises superseded
 
@@ -382,7 +393,9 @@ components:
 
     NoticeContent:
       type: object
-      description: A notice's content as the Fascia app's host serves it.
+      description: |
+        A notice's content, as every sender serves it at `fetch.url` (settled point 13), the Fascia
+        app's host included. A floor: a sender may add fields; ignore any field you do not know.
       required: [id, community_id, class, title, text, sent_at]
       properties:
         id: { type: string }
@@ -390,7 +403,10 @@ components:
           type: string
           format: uuid
           description: The community the notice was sent to. A card that counts in it, or in one below it, may read it.
-        class: { type: string, enum: [access, news] }
+        class:
+          type: string
+          enum: [access, news]
+          description: As on the notice. No other value inside `notify.v1` (settled point 12).
         title: { type: string, maxLength: 120 }
         text: { type: string, maxLength: 2000 }
         sent_at: { type: string, format: date-time }
@@ -422,7 +438,12 @@ components:
             url:
               type: string
               format: uri
-              description: Where the phone fetches the content, presenting its card.
+              description: |
+                Where the phone fetches the content, presenting its card, and is served
+                `NoticeContent` (settled point 13). HTTPS, under the sender's registered audience
+                (settled point 5): the same origin as `aud`, at or below its path. The router
+                refuses a send outside it (`fetch_outside_audience`), and a phone refuses to fetch
+                from one.
             aud:
               type: string
               description: The audience the phone's presentation must name.
@@ -431,7 +452,7 @@ components:
           enum: [access, news]
           description: |
             Copied from the grant. Informational for the receiving host, which has no duty that
-            depends on it; see Revocation.
+            depends on it; see Revocation. No other value inside `notify.v1` (settled point 12).
         sent_at: { type: string, format: date-time }
 
 paths:
@@ -617,7 +638,8 @@ paths:
         can read, with no key, when each community on the network was suspended and reinstated.
         **The KRC tells the stewards.** When the KRC operator suspends a community, it tells that
         community's stewards that the suspension can be seen by anyone, here and at
-        `GET /v1/identity/communities/{id}/keys`. A host has no duty to tell them.
+        `GET /v1/identity/communities/{id}/keys`. Today the operator does this by hand when
+        suspending; nothing sends it automatically. A host has no duty to tell them.
 
         **Act on `kind`, never on `list_version`.** `list_version` describes the community's stored
         list, not the change. It does not advance on a `status` change, and two changes in a row may
@@ -715,6 +737,10 @@ paths:
                 class:
                   type: string
                   enum: [access, news]
+                  description: |
+                    `access` if the send grants or removes access, which binds the sender to
+                    check each card at send time; `news` otherwise. No other value inside
+                    `notify.v1` (settled point 12).
       responses:
         '200':
           description: The grant, valid for 10 minutes.
