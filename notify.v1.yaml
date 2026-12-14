@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Fascia Notify
-  version: 0.7.2
+  version: 0.8.0
   description: |
     **Built so far.** At Identity, all live since 7 December 2026: the withdrawals feed
     (`GET /v1/identity/revocations/changes`), topics on verify (`POST /v1/identity/verify` with
@@ -9,10 +9,10 @@ info:
     (`POST /v1/identity/grants`, with Identity's keys at `GET /v1/identity/keys`) and epoch timing
     (`GET /v1/notify/epochs`). At Relay, live since 8 December 2026: the router, every operation
     tagged Router, epoch timing, the posting limits on sends and on `/relay/envelopes`, a message on
-    every refusal, `topics_declared` on `GET /notify/v1/hosts/self`, the Fascia app's own host at
-    Relay, described under "The Fascia app's host", with `getNoticeContent`, and the alert to the
+    every refusal, `topics_declared` on `GET /notify/v1/hosts/self`, the Fascia Community App's own host at
+    Relay, described under "The Fascia Community App's host", with `getNoticeContent`, and the alert to the
     KRC operator when a host has failed for an hour, and again when it recovers, on the KRC
-    operators' phones in the Fascia app and posted to the KRC's chat channel, the way round a
+    operators' phones in the Fascia Community App and posted to the KRC's chat channel, the way round a
     failed push or a lost phone. Everything else this document describes is built.
     Reviewed in two drafts, on 7 December 2026, by
     the first host to build on it. The questions the drafts left open are settled at the end of
@@ -25,7 +25,7 @@ info:
     tokens.
 
     **Host**, used throughout, means a platform that builds the passport into its own app and runs a
-    backend that holds a host key. The Fascia app is one more host; Relay is its backend.
+    backend that holds a host key. The Fascia Community App is one more host; Relay is its backend.
 
     ## How a send works
 
@@ -36,7 +36,7 @@ info:
     2. **Declare.** The host tells the router which topics it has at least one subscriber on. Presence
        only: never a count, never a device.
     3. **Grant.** To reach a community across hosts, the sending host asks Identity for a send grant,
-       with a presentation from a steward of that community. Identity signs a short-lived grant (`Grant`)
+       with a presentation from a steward or sender of that community. Identity signs a short-lived grant (`Grant`)
        naming the topic, the epoch, the host, the host's audience and the class, and no community or
        member.
     4. **Route.** The sending host gives the grant to the router. The router checks Identity's
@@ -60,7 +60,7 @@ info:
       a post ever requires a member signature or stores a sender.
     - **The router holds no roster and cannot name a community.** It never sees a community id, a
       card, a device or a push token.
-    - **Fascia holds no host's push tokens except the Fascia app's own**, at Relay.
+    - **Fascia holds no host's push tokens except the Fascia Community App's own**, at Relay.
     - **Notices carry no content.** Content is fetched from the sender with the member's card.
     - **The refresh batch does not ship before the withdrawals feed** (`/v1/identity/revocations/changes`).
       Topics never roll with only the 30-day epoch removing anyone.
@@ -76,8 +76,8 @@ info:
     - **The router** holds no roster and cannot name a community. It keeps which hosts have at least
       one subscriber on each topic, and the time and volume of sends, for receipts and abuse limits.
       It holds no devices and no content.
-    - **Relay** runs the router, and also the Fascia app's own host (below). As the router it keeps
-      only what the router keeps. As the Fascia app's host it keeps what any host keeps for its own
+    - **Relay** runs the router, and also the Fascia Community App's own host (below). As the router it keeps
+      only what the router keeps. As the Fascia Community App's host it keeps what any host keeps for its own
       phones, and nothing of any other host's:
       - a device key with one push token for each Fascia-app phone, dropped after 60 days unused;
       - for each Fascia-app phone that subscribes, the topics, refresh handle and claim ids of its
@@ -90,14 +90,14 @@ info:
       deleted when collected and after 14 days at most. Its edge log keeps the network address and time of each request for
       30 days.
 
-      **The router and the Fascia app's host share one service and one database.** The router's code
+      **The router and the Fascia Community App's host share one service and one database.** The router's code
       reads no table of the host's, and no other host has such a neighbour. The KRC, which runs
       Relay, could join the two. The invariant that the router cannot name a community is about what
       the router keeps; it does not make Relay as a whole unable to.
 
-    ## The Fascia app's host
+    ## The Fascia Community App's host
 
-    "The Fascia app is one more host; Relay is its backend." That host is part of Relay, and keeps
+    "The Fascia Community App is one more host; Relay is its backend." That host is part of Relay, and keeps
     every duty this document gives a host: it subscribes its phones' cards with `topics: true`,
     declares its topics whenever its set changes and at least daily, registers a delivery URL, reads
     the withdrawals feed and runs the refresh batch. It reaches the router with a Relay host key of its
@@ -150,7 +150,9 @@ info:
 
     1. **Who may send across hosts:** a steward of the community, or of a community it sits `within`.
        No other credential qualifies. A machine sender would need a credential of its own, agreed
-       separately.
+       separately. *Widened in 0.8.0:* a sender too, a membership role that may ask for a send
+       grant and nothing else (fascia-design decision 38), so that people in roles at a level with
+       no stewards can send.
     2. **Declared topics are not signed.** Topics are unguessable, so a false declaration only wastes
        the router's effort. Revisit if abuse figures show it.
     3. **The posting limits stand at launch** (`/relay/envelopes`), and are set again from a month
@@ -193,7 +195,7 @@ info:
         first host's review of 0.6.2). It is a floor: a sender may add fields, and a reader ignores
         any field it does not know. So a phone in any host's app can show any community's notice
         without knowing who sent it. How a sender checks the card a phone presents is its own, within
-        settled point 5 and "Revocation"; the Fascia app's host does it as `getNoticeContent` says.
+        settled point 5 and "Revocation"; the Fascia Community App's host does it as `getNoticeContent` says.
 
     ## Promises superseded
 
@@ -223,7 +225,7 @@ tags:
   - name: Router
     description: Declarations, sends, receipts and dead letters, at Relay.
   - name: Content
-    description: The content of notices sent from the Fascia app, which any host's phone fetches with its card.
+    description: The content of notices sent from the Fascia Community App, which any host's phone fetches with its card.
   - name: Envelopes
     description: The sealed-envelope store at Relay, with its posting limits.
 
@@ -399,8 +401,7 @@ components:
     NoticeContent:
       type: object
       description: |
-        A notice's content, as every sender serves it at `fetch.url` (settled point 13), the Fascia
-        app's host included. A floor: a sender may add fields; ignore any field you do not know.
+        A notice's content, as every sender serves it at `fetch.url` (settled point 13), the Fascia Community App's host included. A floor: a sender may add fields; ignore any field you do not know.
       required: [id, community_id, class, title, text, sent_at]
       properties:
         id: { type: string }
@@ -713,17 +714,19 @@ paths:
     post:
       tags: [Identity]
       operationId: issueSendGrant
-      summary: A send grant for one community's topic, on a steward's presentation
+      summary: A send grant for one community's topic, on a steward's or sender's presentation
       description: |
-        The sending host forwards a presentation from a steward's phone in the
+        The sending host forwards a presentation from a steward's or sender's phone in the
         `Fascia-Presentation` header. The phone makes it for this request: audience
         `https://identity.fascia.network`, method `POST`, path `/v1/identity/grants`, and
         `body_sha256` over the exact bytes of the body. So the host cannot change the community or
-        the class the steward asked for.
+        the class the phone asked for.
 
         **A steward** is a card holding a membership with role `steward`, of `community_id` or of
-        a community it sits `within`. Only the Community Agent names a steward, so no other card
-        qualifies, and a steward of a community above may send to one below, never upwards.
+        a community it sits `within`. **A sender** (0.8.0) is the same with role `sender`: it may
+        ask for a grant, and nothing else, so it cannot admit, appoint or issue. Only the
+        Community Agent names either, so no other card qualifies, and a steward or sender of a
+        community above may send to one below, never upwards.
 
         Identity checks the presentation as `POST /v1/identity/verify` does, including the
         revocation lists, then signs a grant with the claims in `Grant`. The router checks the
@@ -792,7 +795,7 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '403':
           description: |
-            `not_a_steward`; `audience_not_registered`, when the host key has no registered
+            `not_a_steward`, when the card is neither a steward's nor a sender's; `audience_not_registered`, when the host key has no registered
             audience; or `community_suspended`, when a steward of a community above asks for one
             that is suspended. A steward of a suspended community cannot ask at all: its card
             fails with `claim_invalid`.
@@ -1262,7 +1265,7 @@ paths:
         - **With a host key**: a host's server forwarding for its members, with the same Relay host
           key its router operations use. Counts against a quota for that host (1,000 an hour at
           launch), never against the recipient's cap.
-        - **With no key**: phones without a host server, such as the Fascia app's. Limited by:
+        - **With no key**: phones without a host server, such as the Fascia Community App's. Limited by:
           - the recipient's cap, **divided by sending address**: at most 20 envelopes waiting for
             one recipient key from all anonymous senders, and at most 5 of them from one address;
           - address and recipient together: 10 an hour from one address to one recipient key;
